@@ -1,0 +1,10 @@
+{
+  "description": "Convert alphanumeric text to Braille or Morse code and back with an interactive keyboard and a switch control to swap input and output.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
