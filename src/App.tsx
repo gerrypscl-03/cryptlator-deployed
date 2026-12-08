@@ -3,6 +3,11 @@ import {
   MODES, MODE_LABEL, type Mode, convert, sanitize, brailleCell, brailleCharLabel,
   BRAILLE_BLANK, decodeToText,
 } from "./lib/codec"
+import {
+  addMorseSignal, completeModeSwitch, finishBrailleCell, initialBrailleKeyboard,
+  initialModeSwitch, initialMorseKeyboard, morseStateFromInput, removeMorseSignal,
+  requestModeSwitch, toggleBrailleDot,
+} from "./lib/inputFsm"
 
 type Entry = { id: number; from: Mode; to: Mode; input: string; output: string; at: number }
 const STORE = "dot-dash-history"
@@ -20,18 +25,18 @@ const btn =
 const keyCls =
   "flex select-none items-center justify-center rounded-[10px] border-2 border-neutral-800 bg-white text-xl font-bold text-neutral-900 transition hover:bg-neutral-100 active:bg-neutral-300"
 
-function Segment({ value, onChange, disabled }: { value: Mode; onChange: (m: Mode) => void; disabled: Mode }) {
+function Segment({ value, onChange, disabled }: { value: Mode; onChange: (m: Mode) => void; disabled: Mode | Mode[] }) {
   return (
     <div className="flex overflow-hidden rounded-lg border-2 border-neutral-800">
       {MODES.map((m) => {
         const on = m === value
-        const off = m === disabled
+        const off = Array.isArray(disabled) ? disabled.includes(m) : m === disabled
         return (
           <button
             key={m}
             disabled={off}
             onClick={() => onChange(m)}
-            title={off ? "Already used on the other side" : undefined}
+            title={off ? "Unavailable in this selection" : undefined}
             className={`h-11 min-w-[88px] border-r-2 border-neutral-800 px-4 text-[15px] last:border-r-0 sm:min-w-24 ${
               on ? "bg-neutral-800 font-bold text-white" : "bg-white text-neutral-800 hover:bg-neutral-100"
             } ${off ? "cursor-not-allowed text-neutral-400 line-through hover:bg-white" : ""}`}
@@ -45,11 +50,13 @@ function Segment({ value, onChange, disabled }: { value: Mode; onChange: (m: Mod
 }
 
 export default function App() {
-  const [from, setFrom] = useState<Mode>("text")
+  const [modeSwitch, setModeSwitch] = useState(() => initialModeSwitch("text"))
+  const from = modeSwitch.mode
   const [to, setTo] = useState<Mode>("braille")
   const [input, setInput] = useState("HELLO")
   const [kbOpen, setKbOpen] = useState(false)
-  const [cell, setCell] = useState<number[]>([])
+  const [brailleKeyboard, setBrailleKeyboard] = useState(initialBrailleKeyboard)
+  const [morseKeyboard, setMorseKeyboard] = useState(initialMorseKeyboard)
   const [copied, setCopied] = useState(false)
   const [histOpen, setHistOpen] = useState(false)
   const [showAll, setShowAll] = useState(false)
@@ -76,35 +83,100 @@ export default function App() {
     return () => clearTimeout(t)
   }, [input, output, from, to])
 
-  const changeFrom = (m: Mode) => {
-    if (m === from || m === to) return
-    setInput(sanitize(m, convert(from, m, input)))
-    setFrom(m); setCell([]); setKbOpen(false)
+  const resetKeyboards = () => {
+    setBrailleKeyboard(initialBrailleKeyboard())
+    setMorseKeyboard(initialMorseKeyboard())
   }
-  const changeTo = (m: Mode) => { if (m !== to && m !== from) setTo(m) }
+  const changeInputMode = (m: Mode) => {
+    setInput(sanitize(m, convert(from, m, input)))
+    resetKeyboards()
+    setKbOpen(false)
+  }
+  const changeFrom = (m: Mode) => {
+    if (m === to) return
+    const unfinished =
+      from === "braille"
+        ? brailleKeyboard.status === "selecting"
+        : from === "morse" && morseKeyboard.status === "composing"
+    const next = requestModeSwitch(modeSwitch, m, unfinished)
+    if (next.mode !== from) changeInputMode(next.mode)
+    setModeSwitch(next)
+  }
+  const finishPendingModeSwitch = (completedInput: string) => {
+    const next = completeModeSwitch(modeSwitch)
+    if (next.mode !== from) {
+      setInput(sanitize(next.mode, convert(from, next.mode, completedInput)))
+      resetKeyboards()
+      setKbOpen(false)
+    }
+    setModeSwitch(next)
+  }
+  const changeTo = (m: Mode) => {
+    if (m !== to && m !== from && m !== modeSwitch.pending) setTo(m)
+  }
   const swap = () => {
     setInput(sanitize(to, output.replace(/\?/g, to === "text" ? "" : "?")))
-    setFrom(to); setTo(from); setCell([]); setKbOpen(false)
+    setModeSwitch(initialModeSwitch(to)); setTo(from); resetKeyboards(); setKbOpen(false)
   }
-
   const append = (s: string) => setInput((v) => v + s)
-  const back = () => setInput((v) => [...v].slice(0, -1).join(""))
+  const back = () => {
+    if (from === "braille" && brailleKeyboard.status === "selecting") {
+      setBrailleKeyboard(initialBrailleKeyboard())
+      finishPendingModeSwitch(input)
+      return
+    }
+    if (from === "morse" && morseKeyboard.status === "composing") {
+      const next = removeMorseSignal(morseKeyboard)
+      const completedInput = [...input].slice(0, -1).join("")
+      setInput(completedInput)
+      setMorseKeyboard(next)
+      if (next.status === "ready") finishPendingModeSwitch(completedInput)
+      return
+    }
+    setInput((v) => [...v].slice(0, -1).join(""))
+  }
+  const commitBrailleCell = (suffix = "") => {
+    const result = finishBrailleCell(brailleKeyboard, brailleCell)
+    if (!result.cell) return false
+    const completedInput = input + result.cell + suffix
+    setInput(completedInput)
+    setBrailleKeyboard(result.state)
+    finishPendingModeSwitch(completedInput)
+    return true
+  }
+  const addMorseGap = (kind: "letter" | "word") => {
+    if (morseKeyboard.status !== "composing") return
+    const completedInput =
+      kind === "letter"
+        ? `${input.trimEnd()} `
+        : `${input.trimEnd()} / `
+    setInput(completedInput)
+    setMorseKeyboard(initialMorseKeyboard())
+    finishPendingModeSwitch(completedInput)
+  }
   const focusKb = () => ta.current?.focus()
 
   // Preview of what the cell being built / last letter means.
   const preview = useMemo(() => {
     if (from === "braille") {
-      if (cell.length) { const c = brailleCell(cell); return `Current cell: ${c} = ${brailleCharLabel(c)}` }
+      if (brailleKeyboard.status === "selecting") {
+        const c = brailleCell(brailleKeyboard.dots)
+        return `Current cell: ${c} = ${brailleCharLabel(c)}`
+      }
       const last = [...input].pop()
       return last ? `Last cell: ${last} = ${brailleCharLabel(last)}` : "Current cell: none"
+    }
+    if (morseKeyboard.status === "composing") {
+      return `Current letter: ${morseKeyboard.symbols} = ${decodeToText("morse", morseKeyboard.symbols)}`
     }
     const word = input.split("/").pop() ?? ""
     const letter = word.split(" ").pop() ?? ""
     return letter ? `Current letter: ${letter} = ${decodeToText("morse", letter)}` : "Current letter: none"
-  }, [from, cell, input])
+  }, [from, brailleKeyboard, morseKeyboard, input])
 
   const reuse = (e: Entry) => {
-    setFrom(e.from); setTo(e.to); setInput(e.input); setHistOpen(false); setKbOpen(false); setCell([])
+    setModeSwitch(initialModeSwitch(e.from)); setTo(e.to); setInput(e.input)
+    setHistOpen(false); setKbOpen(false); resetKeyboards()
   }
   const shown = showAll ? history : history.slice(0, 4)
 
@@ -146,7 +218,11 @@ export default function App() {
           <button className={`${btn} w-14 !px-0 text-xl`} aria-label="Swap input and output" onClick={swap}>⇄</button>
           <div>
             <div className="mb-1.5 text-[13px] font-bold uppercase tracking-wider text-neutral-600">Convert to</div>
-            <Segment value={to} onChange={changeTo} disabled={from} />
+            <Segment
+              value={to}
+              onChange={changeTo}
+              disabled={modeSwitch.pending ? [from, modeSwitch.pending] : from}
+            />
           </div>
         </div>
 
@@ -160,14 +236,19 @@ export default function App() {
               inputMode={custom ? "none" : "text"}
               onFocus={() => custom && setKbOpen(true)}
               onClick={() => custom && setKbOpen(true)}
-              onChange={(e) => setInput(sanitize(from, e.target.value))}
+              onChange={(e) => {
+                const value = sanitize(from, e.target.value)
+                setInput(value)
+                if (from === "morse") setMorseKeyboard(morseStateFromInput(value))
+                if (from === "braille") setBrailleKeyboard(initialBrailleKeyboard())
+              }}
               placeholder={`Type ${from}…`}
               spellCheck={false}
               className="min-h-[160px] flex-1 resize-none rounded-lg border-2 border-dashed border-neutral-400 bg-neutral-100 p-3.5 text-[22px] text-neutral-900 outline-none focus:border-neutral-800 focus:bg-white"
             />
             <div className="flex items-center justify-between gap-3 text-sm text-neutral-600">
               <span>{hint}</span>
-              <button className={btn} onClick={() => { setInput(""); setCell([]) }}>Clear</button>
+              <button className={btn} onClick={() => { setInput(""); resetKeyboards(); setModeSwitch((state) => ({ ...state, pending: null })) }}>Clear</button>
             </div>
           </section>
           <section className="flex flex-col gap-2.5 rounded-[10px] border-2 border-neutral-800 bg-white p-4">
@@ -223,6 +304,11 @@ export default function App() {
           <div className="flex items-center justify-between gap-3 text-[15px] font-bold text-neutral-800">
             <span>{MODE_LABEL[from]} keyboard</span>
             <span className="text-sm font-normal text-neutral-600">{preview}</span>
+            {modeSwitch.pending && (
+              <span className="text-sm font-normal text-neutral-700">
+                Switch to {MODE_LABEL[modeSwitch.pending]} after finishing this input
+              </span>
+            )}
             <button className={btn} onClick={() => { setKbOpen(false); ta.current?.blur() }}>Close</button>
           </div>
 
@@ -230,12 +316,16 @@ export default function App() {
             <div className="flex flex-1 flex-wrap items-stretch justify-center gap-8">
               <div className="grid grid-cols-[76px_76px] gap-x-4 gap-y-1.5 rounded-xl border-2 border-neutral-800 bg-white px-4 py-2">
                 {[1, 4, 2, 5, 3, 6].map((d) => {
-                  const on = cell.includes(d)
+                  const on = brailleKeyboard.status === "selecting" && brailleKeyboard.dots.includes(d)
                   return (
                     <button
                       key={d}
                       aria-pressed={on}
-                      onClick={() => setCell((c) => (c.includes(d) ? c.filter((x) => x !== d) : [...c, d]))}
+                      onClick={() => {
+                        const next = toggleBrailleDot(brailleKeyboard, d)
+                        setBrailleKeyboard(next)
+                        if (next.status === "ready" && modeSwitch.pending) finishPendingModeSwitch(input)
+                      }}
                       className={`${keyCls} h-[52px] ${on ? "!bg-neutral-800 !text-white" : ""}`}
                     >
                       {d}
@@ -244,21 +334,35 @@ export default function App() {
                 })}
               </div>
               <div className="flex w-56 flex-col gap-1.5">
-                <button className={`${keyCls} flex-1 text-base`} onClick={() => { if (cell.length) { append(brailleCell(cell)); setCell([]) } }}>Add cell</button>
-                <button className={`${keyCls} flex-1 text-base`} onClick={() => { append(BRAILLE_BLANK); setCell([]) }}>Space</button>
-                <button className={`${keyCls} flex-1 text-base`} onClick={() => { cell.length ? setCell([]) : back() }}>⌫ Backspace</button>
-                <button className={`${keyCls} flex-1 text-base`} onClick={() => append("\n")}>New line</button>
+                <button className={`${keyCls} flex-1 text-base`} onClick={() => { commitBrailleCell() }}>Add cell</button>
+                <button
+                  className={`${keyCls} flex-1 text-base`}
+                  onClick={() => {
+                    if (!commitBrailleCell(BRAILLE_BLANK)) append(BRAILLE_BLANK)
+                  }}
+                >
+                  Space
+                </button>
+                <button className={`${keyCls} flex-1 text-base`} onClick={back}>⌫ Backspace</button>
+                <button
+                  className={`${keyCls} flex-1 text-base`}
+                  onClick={() => {
+                    if (!commitBrailleCell("\n")) append("\n")
+                  }}
+                >
+                  New line
+                </button>
               </div>
             </div>
           ) : (
             <>
               <div className="flex flex-1 gap-2.5">
-                <button className={`${keyCls} flex-1 text-3xl`} onClick={() => append(".")}>• Dot</button>
-                <button className={`${keyCls} flex-1 text-3xl`} onClick={() => append("-")}>— Dash</button>
+                <button className={`${keyCls} flex-1 text-3xl`} onClick={() => { setInput((v) => v + "."); setMorseKeyboard((state) => addMorseSignal(state, ".")) }}>• Dot</button>
+                <button className={`${keyCls} flex-1 text-3xl`} onClick={() => { setInput((v) => v + "-"); setMorseKeyboard((state) => addMorseSignal(state, "-")) }}>— Dash</button>
               </div>
               <div className="flex flex-1 gap-2.5">
-                <button className={`${keyCls} flex-1`} onClick={() => setInput((v) => (v && !v.endsWith(" ") ? v + " " : v))}>/ Letter gap</button>
-                <button className={`${keyCls} flex-1`} onClick={() => setInput((v) => (v.trim() && !v.trimEnd().endsWith("/") ? v.trimEnd() + " / " : v))}>Word gap</button>
+                <button className={`${keyCls} flex-1`} onClick={() => addMorseGap("letter")}>/ Letter gap</button>
+                <button className={`${keyCls} flex-1`} onClick={() => addMorseGap("word")}>Word gap</button>
                 <button className={`${keyCls} w-28`} aria-label="Backspace" onClick={back}>⌫</button>
               </div>
             </>
