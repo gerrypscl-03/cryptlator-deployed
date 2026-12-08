@@ -6,6 +6,7 @@ const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 const BRAILLE_LETTERS = "⠁⠃⠉⠙⠑⠋⠛⠓⠊⠚⠅⠇⠍⠝⠕⠏⠟⠗⠎⠞⠥⠧⠺⠭⠽⠵"
 const BRAILLE_DIGITS = "⠚⠁⠃⠉⠙⠑⠋⠛⠓⠊" // 0-9 (a-j patterns)
 export const NUMBER_SIGN = "⠼"
+export const BRAILLE_LETTER_SIGN = "⠰"
 export const BRAILLE_BLANK = "\u2800"
 const MORSE_LETTERS = [".-","-...","-.-.","-..",".","..-.","--.","....","..",".---","-.-",".-..","--","-.","---",".--.","--.-",".-.","...","-","..-","...-",".--","-..-","-.--","--.."]
 const MORSE_DIGITS = ["-----",".----","..---","...--","....-",".....","-....","--...","---..","----."]
@@ -24,6 +25,9 @@ for (let i = 0; i < 10; i++) {
   toMorse.set(String(i), MORSE_DIGITS[i])
   fromMorse.set(MORSE_DIGITS[i], String(i))
 }
+
+export const isMorsePrefix = (prefix: string) =>
+  prefix.length > 0 && [...fromMorse.keys()].some((code) => code.startsWith(prefix))
 
 /** Text accepts only letters, digits and spaces. */
 export const sanitizeText = (s: string) => s.replace(/[^a-zA-Z0-9 ]/g, "")
@@ -54,6 +58,7 @@ function brailleToText(b: string) {
   for (const ch of b) {
     if (ch === " " || ch === "\n" || ch === BRAILLE_BLANK) { out += " "; num = false; continue }
     if (ch === NUMBER_SIGN) { num = true; continue }
+    if (ch === BRAILLE_LETTER_SIGN) { num = false; continue }
     if (num) {
       const d = BRAILLE_DIGITS.indexOf(ch)
       out += d >= 0 ? String(d) : "?"
@@ -91,4 +96,4 @@ export const brailleCell = (dots: number[]) =>
   String.fromCharCode(0x2800 + dots.reduce((a, d) => a | (1 << (d - 1)), 0))
 
 export const brailleCharLabel = (cell: string) =>
-  cell === BRAILLE_BLANK ? "space" : cell === NUMBER_SIGN ? "number sign" : fromBraille.get(cell) ?? "?"
+  cell === BRAILLE_BLANK ? "space" : cell === NUMBER_SIGN ? "number sign" : cell === BRAILLE_LETTER_SIGN ? "letter sign" : fromBraille.get(cell) ?? "?"

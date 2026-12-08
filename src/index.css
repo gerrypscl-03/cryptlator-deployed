@@ -5,4 +5,21 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
+
+  body,
+  code {
+    font-family: "Verdana Pro Cond Black", "Trebuchet MS", Verdana, sans-serif;
+  }
+
+  .brand-bubble {
+    font-family: "Verdana Pro Cond Black", "Trebuchet MS", Verdana, sans-serif;
+    font-weight: 900;
+    letter-spacing: -0.04em;
+    -webkit-text-stroke: 0.35px currentColor;
+    text-shadow: 0 1px 0 rgb(255 255 255 / 18%), 0 2px 0 rgb(6 78 59 / 65%);
+  }
+
+  .code-field {
+    font-family: "Verdana Pro Cond Black", "Trebuchet MS", Verdana, sans-serif;
+  }
 }
